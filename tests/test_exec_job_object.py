@@ -668,8 +668,24 @@ def test_creation_failures_cleanup_every_allocated_resource(
     fake_windows, tmp_path, failure, expected
 ):
     fake_windows.failure = failure
-    with pytest.raises(expected):
+    with pytest.raises(expected) as caught:
         _create(fake_windows, tmp_path)
+    expected_created = (
+        None if failure == "create"
+        else failure in {"membership", "not_in_job", "resume"}
+    )
+    assert caught.value.process_created is expected_created
+    assert caught.value.creation_pid == (4242 if expected_created is True else None)
+    assert caught.value.cleanup_confirmed is True
+    assert caught.value.cleanup_errors == ()
+    assert isinstance(caught.value.creation_handles, job._Handles)
+    assert caught.value.creation_handles.values == set()
+    if failure == "create":
+        assert caught.value.creation_controller is None
+        assert fake_windows.terminated == [HIGH_JOB]
+    if failure == "resume":
+        assert len(caught.value.creation_streams) == 3
+        assert all(stream.closed for stream in caught.value.creation_streams)
     assert fake_windows.pipe_handles == set()
     assert fake_windows.freed_attributes == (
         [HIGH_ATTRIBUTES]
@@ -682,7 +698,7 @@ def test_creation_failures_cleanup_every_allocated_resource(
         assert HIGH_PROCESS in fake_windows.closed
         assert HIGH_THREAD in fake_windows.closed
         assert fake_windows.resume_calls == ([HIGH_THREAD] if failure == "resume" else [])
-    else:
+    elif failure != "create":
         assert fake_windows.terminated == []
     if failure != "job":
         assert HIGH_JOB in fake_windows.closed
@@ -692,17 +708,117 @@ def test_creation_cleanup_terminates_exact_process_even_if_job_terminate_fails(
     fake_windows, tmp_path
 ):
     fake_windows.failure = "not_in_job"
+    original_terminate_job = fake_windows.terminate_job
 
     def fail_job(handle):
         raise job.JobObjectError("TerminateJobObject injected failure")
 
     fake_windows.terminate_job = fail_job
-    with pytest.raises(job.JobObjectError, match="未在目标 Job"):
+    with pytest.raises(job.JobObjectError, match="清理未确认") as caught:
         _create(fake_windows, tmp_path)
 
+    error = caught.value
+    assert isinstance(error.__cause__, job.JobObjectError)
+    assert "未在目标 Job" in str(error.__cause__)
+    assert error.process_created is True
+    assert error.creation_pid == 4242
+    assert error.cleanup_confirmed is False
+    assert any("TerminateJobObject" in item for item in error.cleanup_errors)
+    controller = error.creation_controller
+    assert controller is not None and controller.state == job.TREE_UNKNOWN
+    assert controller._open_handles == {HIGH_JOB, HIGH_PROCESS, HIGH_THREAD}
     assert fake_windows.terminated_processes == [(HIGH_PROCESS, 1)]
-    assert HIGH_PROCESS in fake_windows.closed
-    assert HIGH_THREAD in fake_windows.closed
+    assert HIGH_PROCESS not in fake_windows.closed
+    assert HIGH_THREAD not in fake_windows.closed
+
+    fake_windows.terminate_job = original_terminate_job
+    assert controller.close(2) == job.TREE_EXITED
+    assert controller._open_handles == set()
+
+
+@pytest.mark.parametrize(
+    ("step", "fragment"),
+    [
+        ("terminate_job", "TerminateJobObject"),
+        ("terminate_process", "TerminateProcess"),
+        ("wait", "WaitForSingleObject"),
+        ("query", "QueryInformationJobObject"),
+        ("close", "关闭失败"),
+    ],
+)
+def test_creation_cleanup_failure_retains_controller_for_retry(
+    fake_windows, tmp_path, monkeypatch, step, fragment,
+):
+    fake_windows.failure = "not_in_job"
+    originals = {
+        "terminate_job": fake_windows.terminate_job,
+        "terminate_process": fake_windows.terminate_process,
+        "wait": fake_windows.wait,
+        "query_job": fake_windows.query_job,
+    }
+    if step == "terminate_job":
+        monkeypatch.setattr(fake_windows, "terminate_job", lambda handle: False)
+    elif step == "terminate_process":
+        monkeypatch.setattr(fake_windows, "terminate_process", lambda *args: False)
+    elif step == "wait":
+        monkeypatch.setattr(fake_windows, "wait", lambda *args: job.WAIT_TIMEOUT)
+    elif step == "query":
+        def fail_query(handle):
+            raise job.JobObjectError("query cleanup failed")
+
+        monkeypatch.setattr(fake_windows, "query_job", fail_query)
+    else:
+        fake_windows.close_failure.add(HIGH_PROCESS)
+
+    with pytest.raises(job.JobObjectError, match="清理未确认") as caught:
+        _create(fake_windows, tmp_path)
+
+    error = caught.value
+    assert "未在目标 Job" in str(error.__cause__)
+    assert error.process_created is True
+    assert error.creation_pid == 4242
+    assert error.cleanup_confirmed is False
+    assert any(fragment in item for item in error.cleanup_errors)
+    controller = error.creation_controller
+    assert controller is not None
+    assert controller._open_handles
+
+    for name, original in originals.items():
+        monkeypatch.setattr(fake_windows, name, original)
+    fake_windows.close_failure.clear()
+    retry_state = controller.close(2)
+    assert retry_state == (job.TREE_UNKNOWN if step == "close" else job.TREE_EXITED)
+    assert controller._open_handles == set()
+    assert fake_windows.pipe_handles == set()
+
+
+def test_creation_close_all_failure_retains_remaining_handles(
+    fake_windows, tmp_path, monkeypatch,
+):
+    original = fake_windows.close_handle
+
+    def fail_pipe_close(handle):
+        if handle in fake_windows.pipe_handles:
+            return False
+        return original(handle)
+
+    monkeypatch.setattr(fake_windows, "close_handle", fail_pipe_close)
+    with pytest.raises(job.JobObjectError, match="清理未确认") as caught:
+        _create(fake_windows, tmp_path)
+
+    error = caught.value
+    assert "关闭子进程 stdio" in str(error.__cause__)
+    assert error.process_created is True
+    assert error.cleanup_confirmed is False
+    assert any("stdio HANDLE" in item for item in error.cleanup_errors)
+    assert error.creation_controller is not None
+    assert error.creation_controller._closed
+    assert error.creation_handles.values == set(fake_windows.pipe_handles)
+    assert error.creation_handles.values
+
+    monkeypatch.setattr(fake_windows, "close_handle", original)
+    assert error.creation_handles.close_all() is True
+    assert error.creation_handles.values == set()
 
 
 def test_child_handle_close_failure_is_fail_closed(fake_windows, tmp_path):
@@ -731,7 +847,52 @@ def test_creation_cleanup_failure_is_reported_as_unknown(fake_windows, tmp_path)
         _create(fake_windows, tmp_path)
     assert isinstance(error.value.__cause__, job.JobObjectError)
     assert "ResumeThread" in str(error.value.__cause__)
+    assert error.value.process_created is True
+    assert error.value.creation_pid == 4242
+    assert error.value.cleanup_confirmed is False
+    assert error.value.cleanup_errors
+    assert error.value.creation_controller is not None
+    assert error.value.creation_handles.values == set()
+    assert len(error.value.creation_streams) == 3
+    assert all(stream.closed for stream in error.value.creation_streams)
     assert fake_windows.pipe_handles == set()
+
+
+def test_handles_close_all_recovers_after_transient_failure(fake_windows, monkeypatch):
+    handles = job._Handles(fake_windows)
+    handles.add(HIGH_PROCESS)
+    original = fake_windows.close_handle
+    attempts = []
+
+    def fail_once(handle):
+        attempts.append(handle)
+        if len(attempts) == 1:
+            return False
+        return original(handle)
+
+    monkeypatch.setattr(fake_windows, "close_handle", fail_once)
+    monkeypatch.setattr(job.time, "sleep", lambda _delay: None)
+
+    assert handles.close_all() is True
+    assert handles.values == set()
+    assert attempts == [HIGH_PROCESS, HIGH_PROCESS]
+
+
+def test_handles_close_all_is_false_only_after_retries_exhaust(fake_windows, monkeypatch):
+    handles = job._Handles(fake_windows)
+    handles.add(HIGH_PROCESS)
+    attempts = []
+
+    def always_fail(handle):
+        attempts.append(handle)
+        return False
+
+    monkeypatch.setattr(fake_windows, "close_handle", always_fail)
+    monkeypatch.setattr(job.time, "sleep", lambda _delay: None)
+
+    assert handles.close_all() is False
+    assert handles.values == {HIGH_PROCESS}
+    assert attempts == [HIGH_PROCESS] * job._HANDLE_CLOSE_ATTEMPTS
 
 
 def test_fdopen_failure_does_not_double_close_transferred_handle(monkeypatch):
@@ -1101,6 +1262,80 @@ def test_backend_pty_is_refused_before_process_creation(fake_windows, tmp_path):
             [sys.executable, "-c", "pass"], cwd=tmp_path, env={}, policy=policy, pty=True
         )
     assert fake_windows.created_jobs == 0
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("limits", "exited"),
+        ("create", "unknown"),
+        ("membership", "unknown"),
+        ("resume", "unknown"),
+    ],
+)
+def test_job_creation_failure_ends_lifecycle_with_effect_evidence(
+    fake_windows, tmp_path, failure, expected,
+):
+    from tianshu.execution_admission import PreparedExecution
+
+    fake_windows.failure = failure
+    events = []
+    policy = ExecPolicy(
+        argv_allowlist=(sys.executable,), cwd_roots=(tmp_path,),
+        env_allowlist=(), timeout_ms=1000, max_output_bytes=4096,
+    )
+    execution = PreparedExecution(
+        job.WindowsJobObjectExecBackend(), kind="command", task_id="task",
+        run_id="run", argv=(sys.executable, "-c", "pass"), cwd=tmp_path,
+        env={}, policy=policy, workspace=tmp_path, data_root=tmp_path,
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+
+    with pytest.raises(job.JobObjectError):
+        with execution:
+            execution.admit(())
+            execution.open_stdio()
+
+    ended = [payload for name, payload in events if name == "execution.ended"]
+    assert len(ended) == 1
+    assert ended[0]["process_tree"] == expected
+    assert ended[0]["pid"] == (4242 if failure in {"membership", "resume"} else None)
+
+
+def test_precreate_cleanup_failure_is_unknown_and_retried_on_exit(
+    fake_windows, tmp_path,
+):
+    from tianshu.execution_admission import PreparedExecution
+
+    fake_windows.failure = "limits"
+    fake_windows.close_failure.add(HIGH_JOB)
+    events = []
+    policy = ExecPolicy(
+        argv_allowlist=(sys.executable,), cwd_roots=(tmp_path,),
+        env_allowlist=(), timeout_ms=1000, max_output_bytes=4096,
+    )
+    execution = PreparedExecution(
+        job.WindowsJobObjectExecBackend(), kind="command", task_id="task",
+        run_id="run", argv=(sys.executable, "-c", "pass"), cwd=tmp_path,
+        env={}, policy=policy, workspace=tmp_path, data_root=tmp_path,
+        on_event=lambda name, payload: events.append((name, payload)),
+    )
+
+    with pytest.raises(job.JobObjectError) as caught:
+        with execution:
+            execution.admit(())
+            try:
+                execution.open_stdio()
+            except job.JobObjectError:
+                assert execution._creation_handles.values == {HIGH_JOB}
+                fake_windows.close_failure.clear()
+                raise
+
+    assert caught.value.process_created is False
+    assert caught.value.cleanup_confirmed is False
+    assert execution._creation_handles.values == set()
+    ended = [payload for name, payload in events if name == "execution.ended"]
+    assert [payload["process_tree"] for payload in ended] == ["unknown"]
 
 
 def test_subject_admission_uses_native_job_without_popen_fallback(

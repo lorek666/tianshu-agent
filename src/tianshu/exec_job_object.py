@@ -555,9 +555,10 @@ class _Handles:
                     pass
                 if handle not in self.values:
                     break
-                closed = False
                 if attempt + 1 < _HANDLE_CLOSE_ATTEMPTS:
                     time.sleep(_HANDLE_CLOSE_RETRY_S)
+            if handle in self.values:
+                closed = False
         return closed
 
 
@@ -874,7 +875,11 @@ def _create_with_api(
     command_line = subprocess.list2cmdline([application, *argv[1:]])
     handles = _Handles(api)
     streams: list[BinaryIO] = []
-    process = thread = 0
+    process = thread = pid = 0
+    job = 0
+    controller: JobController | None = None
+    # False：尚未调用 CreateProcessW；None：调用结果未知；True：已取得进程句柄。
+    process_created: bool | None = False
     try:
         job = handles.add(api.create_job())
         if not api.set_job_limits(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE):
@@ -901,11 +906,16 @@ def _create_with_api(
         command_buffer = ctypes.create_unicode_buffer(command_line)
         with _attribute_list(api, job, child_ends) as attributes:
             startup.lpAttributeList = attributes
+            process_created = None
             process, thread, pid, _thread_id = api.create_process(
                 application, command_buffer, directory, environment, startup, child_ends
             )
+            process_created = True
             handles.add(process)
             handles.add(thread)
+            controller = JobController(api, job, process, thread)
+            for handle in (job, process, thread):
+                handles.discard(handle)
             if not api.is_process_in_job(process, job):
                 raise JobObjectError("CreateProcessW 后未在目标 Job 中复核到暂停 leader")
 
@@ -924,48 +934,112 @@ def _create_with_api(
         if api.resume_thread(thread) == 0xFFFFFFFF:
             raise JobObjectError("ResumeThread 失败")
         return ManagedProcess(
-            JobController(api, job, process, thread),
-            pid,
-            stdin,
-            stdout,
-            stderr,
-            tuple(argv),
+            controller, pid, stdin, stdout, stderr, tuple(argv),
         )
     except BaseException as exc:
-        # 已绑定但未恢复的 leader 也在 Job 内；Terminate + 原句柄等待，不按 PID 猜。
-        leader_exited = tree_exited = not process
-        if process and process in handles.values:
+        cleanup_errors: list[str] = []
+
+        def cleanup_failed(step: str, error: BaseException | None = None) -> None:
+            detail = f"{step}：{error}" if error is not None else step
+            cleanup_errors.append(detail)
+
+        if controller is not None:
+            # 只使用创建时取得的精确 controller/HANDLE，不按 PID 猜测。
             try:
-                api.terminate_job(job)
-            except (JobObjectError, OSError):
-                pass
-            try:
-                api.terminate_process(process, 1)
-            except (JobObjectError, OSError):
-                pass
-            try:
-                leader_exited = api.wait(process, int(_TREE_JOIN_TIMEOUT_S * 1000)) == WAIT_OBJECT_0
-            except (JobObjectError, OSError):
-                pass
+                if not api.terminate_job(job):
+                    cleanup_failed("TerminateJobObject 创建清理失败")
+            except (JobObjectError, OSError) as cleanup_exc:
+                cleanup_failed("TerminateJobObject 创建清理异常", cleanup_exc)
+            if process in controller._open_handles:
+                try:
+                    if not api.terminate_process(process, 1):
+                        cleanup_failed("TerminateProcess 创建清理失败")
+                except (JobObjectError, OSError) as cleanup_exc:
+                    cleanup_failed("TerminateProcess 创建清理异常", cleanup_exc)
+                try:
+                    if api.wait(process, int(_TREE_JOIN_TIMEOUT_S * 1000)) != WAIT_OBJECT_0:
+                        cleanup_failed("WaitForSingleObject 创建清理未确认 leader 退出")
+                except (JobObjectError, OSError) as cleanup_exc:
+                    cleanup_failed("WaitForSingleObject 创建清理异常", cleanup_exc)
             try:
                 deadline = time.monotonic() + _TREE_JOIN_TIMEOUT_S
                 while True:
                     if api.query_job(job) == 0:
-                        tree_exited = True
                         break
                     if time.monotonic() >= deadline:
+                        cleanup_failed("QueryInformationJobObject 创建清理超时")
                         break
                     time.sleep(0.01)
-            except (JobObjectError, OSError):
-                pass
-        closed = handles.close_all()
+            except (JobObjectError, OSError) as cleanup_exc:
+                cleanup_failed("QueryInformationJobObject 创建清理异常", cleanup_exc)
+            if not cleanup_errors:
+                controller._state = TREE_EXITED
+                try:
+                    if controller.close(0) != TREE_EXITED:
+                        cleanup_failed("Job 控制器创建清理关闭失败")
+                except (JobObjectError, OSError) as cleanup_exc:
+                    cleanup_failed("Job 控制器创建清理关闭异常", cleanup_exc)
+            else:
+                # 未确认时保留原 controller/HANDLE，供调用方有界重试。
+                controller.mark_unknown()
+            if not handles.close_all():
+                cleanup_failed("stdio HANDLE 创建清理关闭失败")
+        elif process_created is not False and job in handles.values:
+            # CreateProcessW 抛错时无法证明没有副作用；仍按已绑定未知进程清理。
+            try:
+                if not api.terminate_job(job):
+                    cleanup_failed("TerminateJobObject 创建清理失败")
+            except (JobObjectError, OSError) as cleanup_exc:
+                cleanup_failed("TerminateJobObject 创建清理异常", cleanup_exc)
+            if process in handles.values:
+                try:
+                    if not api.terminate_process(process, 1):
+                        cleanup_failed("TerminateProcess 创建清理失败")
+                except (JobObjectError, OSError) as cleanup_exc:
+                    cleanup_failed("TerminateProcess 创建清理异常", cleanup_exc)
+                try:
+                    if api.wait(process, int(_TREE_JOIN_TIMEOUT_S * 1000)) != WAIT_OBJECT_0:
+                        cleanup_failed("WaitForSingleObject 创建清理未确认 leader 退出")
+                except (JobObjectError, OSError) as cleanup_exc:
+                    cleanup_failed("WaitForSingleObject 创建清理异常", cleanup_exc)
+            try:
+                deadline = time.monotonic() + _TREE_JOIN_TIMEOUT_S
+                while True:
+                    if api.query_job(job) == 0:
+                        break
+                    if time.monotonic() >= deadline:
+                        cleanup_failed("QueryInformationJobObject 创建清理超时")
+                        break
+                    time.sleep(0.01)
+            except (JobObjectError, OSError) as cleanup_exc:
+                cleanup_failed("QueryInformationJobObject 创建清理异常", cleanup_exc)
+            if not cleanup_errors and not handles.close_all():
+                cleanup_failed("Win32 HANDLE 创建清理关闭失败")
+        elif not handles.close_all():
+            cleanup_failed("Win32 HANDLE 创建清理关闭失败")
+
         for stream in streams:
             try:
                 stream.close()
-            except OSError:
-                closed = False
-        if isinstance(exc, Exception) and not (leader_exited and tree_exited and closed):
-            raise JobObjectError("Windows Job 启动失败，进程树或句柄清理未确认") from exc
+            except OSError as cleanup_exc:
+                cleanup_failed("stdio 流创建清理关闭异常", cleanup_exc)
+
+        evidence = {
+            "process_created": process_created,
+            "creation_pid": pid if process_created else None,
+            "cleanup_confirmed": not cleanup_errors,
+            "cleanup_errors": tuple(cleanup_errors),
+            "creation_controller": controller,
+            "creation_handles": handles,
+            "creation_streams": tuple(streams),
+        }
+        for name, value in evidence.items():
+            setattr(exc, name, value)
+        if isinstance(exc, Exception) and not evidence["cleanup_confirmed"]:
+            wrapped = JobObjectError("Windows Job 启动失败，进程树或句柄清理未确认")
+            for name, value in evidence.items():
+                setattr(wrapped, name, value)
+            raise wrapped from exc
         raise
 
 

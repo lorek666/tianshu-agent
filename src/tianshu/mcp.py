@@ -535,6 +535,12 @@ class _ToolClient:
     ) -> dict[str, Any]:
         raise NotImplementedError
 
+    def _call_timeout_limit(self, timeout_ms: int | None) -> int:
+        limit = self.config.call_timeout_ms if timeout_ms is None else timeout_ms
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise McpError(f"timeout_ms 必须是正整数：{limit!r}")
+        return limit
+
     def call_tool(
         self,
         tool: str,
@@ -544,9 +550,7 @@ class _ToolClient:
         call_id: str = "",
     ) -> McpCallResult:
         """执行一次工具。`McpCallError` / `McpTimeout` / `McpClosed` 由调用方翻译。"""
-        limit = self.config.call_timeout_ms if timeout_ms is None else timeout_ms
-        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
-            raise McpError(f"timeout_ms 必须是正整数：{limit!r}")
+        limit = self._call_timeout_limit(timeout_ms)
         started = time.monotonic()
         request_method = "tools/call"
         params = {"name": tool, "arguments": arguments}
@@ -855,52 +859,64 @@ class StdioServer(_ToolClient):
         """尽力回收：关 stdin → terminate → 宽限 → kill。幂等。"""
         self._closed = True
         proc = self._proc
-        if self._execution is not None:
-            self._execution.__exit__(None, None, None)
-            if proc is not None:
+        try:
+            if self._execution is not None:
+                try:
+                    self._execution.__exit__(None, None, None)
+                finally:
+                    if proc is not None:
+                        stream = proc.stdin
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except OSError:
+                                pass
+            elif proc is not None:
+                if os.name == "posix":
+                    import signal
+
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 stream = proc.stdin
                 if stream is not None:
                     try:
                         stream.close()
                     except OSError:
                         pass
-        elif proc is not None:
-            if os.name == "posix":
-                import signal
-
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            stream = proc.stdin
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
-                deadline = time.monotonic() + MCP_CLOSE_GRACE_MS / 1000
-                while proc.poll() is None and time.monotonic() < deadline:
-                    time.sleep(0.02)
                 if proc.poll() is None:
                     try:
-                        proc.kill()
+                        proc.terminate()
                     except OSError:
                         pass
+                    deadline = time.monotonic() + MCP_CLOSE_GRACE_MS / 1000
+                    while proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
             try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
-        for thread in (self._reader, self._stderr_reader):
-            if (thread is not None and thread is not threading.current_thread()
-                    and thread.is_alive()):
-                thread.join(timeout=1.0)
-        # 唤醒可能在等的调用方
-        self._responses.put((None, {}))
+                for thread in (self._reader, self._stderr_reader):
+                    if (thread is not None
+                            and thread is not threading.current_thread()
+                            and thread.is_alive()):
+                        thread.join(timeout=1.0)
+                        if thread.is_alive():
+                            detail = f"读线程 {thread.name} 在关闭宽限后仍在运行"
+                            self._failure = (
+                                f"{self._failure}；{detail}" if self._failure else detail
+                            )
+            finally:
+                # 即使进程退出或 reader join 失败，也要唤醒可能在等的调用方。
+                self._responses.put((None, {}))
 
     def session_snapshot(self) -> dict[str, Any]:
         scope = self._execution_scope or {}
@@ -924,6 +940,8 @@ class StdioServer(_ToolClient):
     def call_tool(self, tool, arguments, *, timeout_ms=None, call_id="") -> McpCallResult:
         if self._pending_unknown:
             raise McpClosed("会话有未知调用结果；禁止新调用或自动重发")
+        # 参数错误确定发生在发送前；不能先留下一个永不结算的 call_pending。
+        self._call_timeout_limit(timeout_ms)
         execution = self._execution
         if execution is not None:
             try:

@@ -251,6 +251,23 @@ def test_call_timeout_must_be_positive(server):
         instance.call_tool("echo", {"message": "x"}, timeout_ms=0)
 
 
+@pytest.mark.parametrize("timeout_ms", [0, -1, True, 1.5, "100"])
+def test_invalid_call_timeout_does_not_leave_execution_pending(timeout_ms):
+    instance = StdioServer(_config("fake"))
+    stages = []
+    instance._execution = SimpleNamespace(
+        check_current=lambda: None,
+        record_stage=lambda stage, **_payload: stages.append(stage),
+    )
+
+    with pytest.raises(McpError, match="正整数"):
+        instance.call_tool("echo", {"message": "x"}, timeout_ms=timeout_ms, call_id="bad")
+
+    assert stages == []
+    assert instance._pending_unknown is False
+    assert instance._closed is False
+
+
 def test_call_meta_carries_call_id(tmp_path):
     call_log = tmp_path / "calls.jsonl"
     instance = StdioServer(_config("fake", "--call-log", str(call_log)))
@@ -332,11 +349,15 @@ def test_execution_close_skips_popen_cleanup_and_wakes_waiters():
     joined = []
 
     class Reader:
+        def __init__(self):
+            self.alive = True
+
         def is_alive(self):
-            return True
+            return self.alive
 
         def join(self, timeout):
             joined.append(timeout)
+            self.alive = False
 
     instance._reader = Reader()
     instance._stderr_reader = Reader()
@@ -357,6 +378,72 @@ def test_execution_close_skips_popen_cleanup_and_wakes_waiters():
     assert stdin.closed
     assert joined == [1.0, 1.0]
     assert responses == [(None, {})]
+
+
+def test_execution_close_failure_still_joins_readers_and_wakes_waiters():
+    instance = StdioServer(_config("fake"))
+    stdin = io.BytesIO()
+    joined = []
+
+    class Reader:
+        name = "mcp-reader"
+
+        def __init__(self):
+            self.alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def join(self, timeout):
+            joined.append(timeout)
+            self.alive = False
+
+    def fail_exit(*_args):
+        raise RuntimeError("execution exit failed")
+
+    instance._proc = SimpleNamespace(stdin=stdin)
+    instance._execution = SimpleNamespace(__exit__=fail_exit)
+    instance._reader = Reader()
+    instance._stderr_reader = Reader()
+    awoken = threading.Event()
+    responses = []
+
+    def wait_for_response():
+        responses.append(instance._responses.get(timeout=2))
+        awoken.set()
+
+    waiter = threading.Thread(target=wait_for_response, daemon=True)
+    waiter.start()
+    with pytest.raises(RuntimeError, match="execution exit failed"):
+        instance.close()
+
+    assert awoken.wait(1)
+    waiter.join(timeout=1)
+    assert stdin.closed
+    assert joined == [1.0, 1.0]
+    assert responses == [(None, {})]
+
+
+def test_close_records_reader_that_survives_join_grace():
+    instance = StdioServer(_config("fake"))
+    joined = []
+
+    class Reader:
+        name = "mcp-reader"
+
+        def is_alive(self):
+            return True
+
+        def join(self, timeout):
+            joined.append(timeout)
+
+    instance._reader = Reader()
+    instance._stderr_reader = Reader()
+    instance.close()
+
+    assert joined == [1.0, 1.0]
+    assert "读线程 mcp-reader 在关闭宽限后仍在运行" in instance.diagnostics()
+    assert instance._responses.get_nowait() == (None, {})
 
 
 # ---------------------------------------------------------------- 多 server
