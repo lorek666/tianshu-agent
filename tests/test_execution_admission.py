@@ -32,6 +32,99 @@ def _settings(tmp_path):
     }
 
 
+@pytest.mark.parametrize(
+    ("process_created", "cleanup_confirmed", "expected"),
+    [
+        (False, True, "exited"),
+        (False, False, "unknown"),
+        (None, True, "unknown"),
+        (True, True, "unknown"),
+    ],
+)
+def test_open_stdio_uses_creation_evidence_for_terminal_state(
+    tmp_path, monkeypatch, process_created, cleanup_confirmed, expected,
+):
+    from tianshu import exec_job_object
+    from tianshu.execution_admission import PreparedExecution
+
+    events = []
+    execution = PreparedExecution(
+        LOCAL_EXEC_BACKEND, kind="command", task_id="task", run_id="run",
+        on_event=lambda name, payload: events.append((name, payload)),
+        **_settings(tmp_path),
+    )
+    execution.__enter__()
+    execution.admit(())
+    failure = exec_job_object.JobObjectError("injected creation failure")
+    failure.process_created = process_created
+    failure.creation_pid = 4242 if process_created else None
+    failure.cleanup_confirmed = cleanup_confirmed
+
+    def fail_launch(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(execution, "_launch_process", fail_launch)
+    with pytest.raises(exec_job_object.JobObjectError) as caught:
+        execution.open_stdio()
+
+    assert caught.value is failure
+    assert execution._proc is None
+    assert execution.lifecycle()["pid"] == failure.creation_pid
+    ended = [payload for name, payload in events if name == "execution.ended"]
+    assert len(ended) == 1
+    assert ended[0]["process_tree"] == expected
+    assert ended[0]["pid"] == failure.creation_pid
+
+
+def test_exit_retries_retained_creation_resources_without_a_process(tmp_path, monkeypatch):
+    from tianshu import exec_job_object
+    from tianshu.execution_admission import PreparedExecution
+
+    calls = []
+    controller = SimpleNamespace(
+        _closed=False,
+        close=lambda timeout: calls.append(("controller", timeout)) or exec_job_object.TREE_EXITED,
+    )
+    handles = SimpleNamespace(close_all=lambda: calls.append(("handles",)) or True)
+    stream = SimpleNamespace(close=lambda: calls.append(("stream",)))
+    failure = exec_job_object.JobObjectError("creation needs cleanup retry")
+    failure.process_created = True
+    failure.creation_pid = 4242
+    failure.cleanup_confirmed = False
+    failure.creation_controller = controller
+    failure.creation_handles = handles
+    failure.creation_streams = (stream,)
+    events = []
+    execution = PreparedExecution(
+        LOCAL_EXEC_BACKEND, kind="command", task_id="task", run_id="run",
+        on_event=lambda name, payload: events.append((name, payload)),
+        **_settings(tmp_path),
+    )
+    execution.__enter__()
+    execution.admit(())
+
+    def fail_launch(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(execution, "_launch_process", fail_launch)
+    with pytest.raises(exec_job_object.JobObjectError):
+        execution.open_stdio()
+    assert calls == []
+    assert execution._creation_controller is controller
+    assert execution._creation_handles is handles
+    assert execution._creation_streams == (stream,)
+    assert execution._creation_pid == 4242
+
+    execution.__exit__(None, None, None)
+    execution.__exit__(None, None, None)
+
+    assert calls == [("controller", 2), ("handles",), ("stream",)]
+    assert execution._stop_attempted
+    ended = [payload for name, payload in events if name == "execution.ended"]
+    assert [payload["process_tree"] for payload in ended] == ["unknown"]
+    assert [payload["pid"] for payload in ended] == [4242]
+
+
 def test_reaped_posix_leader_is_never_signalled_by_reusable_group_id(tmp_path, monkeypatch):
     from tianshu import execution_admission
     from tianshu.execution_admission import PreparedExecution

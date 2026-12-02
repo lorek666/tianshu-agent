@@ -397,6 +397,10 @@ class PreparedExecution:
         self._single_process = False
         self._job_backend = type(backend) is exec_job_object.WindowsJobObjectExecBackend
         self._proc: Any | None = None
+        self._creation_controller: exec_job_object.JobController | None = None
+        self._creation_handles: exec_job_object._Handles | None = None
+        self._creation_streams: tuple[Any, ...] = ()
+        self._creation_pid: int | None = None
         self._birth: str | None = None
         self._used = False
         self._ended = False
@@ -981,11 +985,15 @@ class PreparedExecution:
         self._before_start()
         try:
             self._proc = self._launch_process(self.argv, cwd=self.cwd, env=self.env)
-        except (PolicyUnsupported, OSError):
-            self._emit_end("exited")
-            raise
-        except exec_job_object.JobObjectError:
-            self._emit_end("unknown")
+        except BaseException as exc:
+            self._creation_controller = getattr(exc, "creation_controller", None)
+            self._creation_handles = getattr(exc, "creation_handles", None)
+            self._creation_streams = getattr(exc, "creation_streams", ())
+            self._creation_pid = getattr(exc, "creation_pid", None)
+            # Popen 的 OSError 确定未返回 child；Job 创建路径显式携带副作用证据。
+            may_have_created = getattr(exc, "process_created", False) is not False
+            cleanup_confirmed = getattr(exc, "cleanup_confirmed", True)
+            self._emit_end("unknown" if may_have_created or not cleanup_confirmed else "exited")
             raise
         self._birth = (self._proc.birth_identity() if self._job_backend
                        else process_birth_identity(self._proc.pid))
@@ -1008,7 +1016,7 @@ class PreparedExecution:
     def lifecycle(self) -> dict[str, Any]:
         return {
             "lifecycle_id": self.lifecycle_id,
-            "pid": None if self._proc is None else self._proc.pid,
+            "pid": self._proc.pid if self._proc is not None else self._creation_pid,
             "birth_identity": self._birth,
         }
 
@@ -1028,10 +1036,28 @@ class PreparedExecution:
 
     def stop(self, *, record: bool = True) -> dict[str, Any]:
         proc = self._proc
+        stop_state = None
         if proc is not None and not self._stop_attempted:
             self._stop_attempted = True
-            self._stop_process(proc)
+            stop_state = self._stop_process(proc)
+        elif proc is None and not self._stop_attempted:
+            controller = self._creation_controller
+            handles = self._creation_handles
+            streams = self._creation_streams
+            if controller is not None or handles is not None or streams:
+                self._stop_attempted = True
+                if controller is not None and not controller._closed:
+                    stop_state = controller.close(2)
+                if handles is not None:
+                    handles.close_all()
+                for stream in streams:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         result = self.reconcile()
+        if self._job_backend and stop_state == exec_job_object.TREE_UNKNOWN:
+            result = {**result, "process_tree": exec_job_object.TREE_UNKNOWN}
         _ACTIVE_LIFECYCLES.discard(self.lifecycle_id)
         if self._used and record:
             self._emit_end(result["process_tree"])
@@ -1045,7 +1071,7 @@ class PreparedExecution:
         if not self._ended:
             self._emit("execution.ended", {
                 "subject_digest": self.subject.digest(), "lifecycle_id": self.lifecycle_id,
-                "process_tree": state, "pid": None if self._proc is None else self._proc.pid,
+                "process_tree": state, "pid": self.lifecycle()["pid"],
                 "birth_identity": self._birth,
             })
             self._ended = True
@@ -1057,7 +1083,6 @@ class PreparedExecution:
 
     def __exit__(self, *_exc) -> None:
         try:
-            if self._proc is not None:
-                self.stop()
+            self.stop()
         finally:
             self._cleanup()
