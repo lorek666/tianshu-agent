@@ -1,0 +1,129 @@
+"""Local-only packaging preflight. Never launches the application or writes GitHub."""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[3]
+EVIDENCE = Path(__file__).resolve().parent
+EXPECTED = "4f6556b1b0dd90856305beacedae997d66149ba3"
+VERSION = "0.1.1"
+TARGET = "macos-arm64"
+ENV_NAMES = {
+    "HOME", "PATH", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "SHELL",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "XDG_CACHE_HOME",
+    "PNPM_HOME", "CARGO_HOME", "RUSTUP_HOME", "DEVELOPER_DIR", "SDKROOT",
+}
+ENV = {key: value for key, value in os.environ.items() if key in ENV_NAMES}
+ENV["PYTHONDONTWRITEBYTECODE"] = "1"
+ENV["NO_COLOR"] = "1"
+
+
+def timestamp() -> str:
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8))).isoformat()
+
+
+def run_step(
+    name: str,
+    command: list[str],
+    *,
+    environment: dict[str, str] | None = None,
+    policy: str = "allowlist_without_model_credentials_or_test_hooks",
+) -> int:
+    log_path = EVIDENCE / f"{name}.txt"
+    receipt = {
+        "scope": "local_packaging_preflight_not_final_release",
+        "source_commit": EXPECTED,
+        "version": VERSION,
+        "target": TARGET,
+        "command": command,
+        "cwd": str(ROOT),
+        "started_at": timestamp(),
+        "environment_policy": policy,
+    }
+    start = time.perf_counter()
+    print(f"START {name}", flush=True)
+    with log_path.open("xb") as stream:
+        result = subprocess.run(
+            command, cwd=ROOT, env=ENV if environment is None else environment,
+            stdout=stream, stderr=subprocess.STDOUT,
+        )
+    receipt.update({
+        "finished_at": timestamp(),
+        "elapsed_seconds": time.perf_counter() - start,
+        "exit_code": result.returncode,
+        "stdout_sha256": hashlib.sha256(log_path.read_bytes()).hexdigest(),
+        "stdout_bytes": log_path.stat().st_size,
+    })
+    (EVIDENCE / f"{name}.receipt.json").write_text(
+        json.dumps(receipt, ensure_ascii=False, indent=2) + "\n"
+    )
+    print(f"END {name} exit={result.returncode}", flush=True)
+    print(log_path.read_text(errors="replace")[-5000:], flush=True)
+    return result.returncode
+
+
+def main() -> int:
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if head != EXPECTED:
+        raise RuntimeError("HEAD changed; refusing to package a different candidate")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        raise RuntimeError("worktree is not clean")
+    staging = Path(tempfile.mkdtemp(prefix="tianshu-preflight-", dir="/private/tmp"))
+    staging.chmod(0o700)
+    state = {
+        "source_commit": EXPECTED,
+        "version": VERSION,
+        "target": TARGET,
+        "staging_root": str(staging),
+        "bundle_dir": str(staging / "bundle"),
+        "artifact_dir": str(staging / "artifacts"),
+        "final_main_candidate": False,
+        "runtime_smoke": "not_run_isolation_unresolved",
+    }
+    (EVIDENCE / "state.json").write_text(json.dumps(state, indent=2) + "\n")
+    uv = "/Users/ronfee/.local/bin/uv"
+    steps = [
+        ("build-bundle", [
+            uv, "run", "--frozen", "python", "scripts/build_release.py",
+            "--target", TARGET, "--version", VERSION, "--commit", EXPECTED,
+            "--out", state["bundle_dir"], "--cache-dir", str(staging / "runtime-cache"),
+        ]),
+        ("package-app", [
+            uv, "run", "--frozen", "python", "scripts/package_app.py",
+            "--target", TARGET, "--bundle-dir", state["bundle_dir"],
+            "--out-dir", state["artifact_dir"],
+        ]),
+        ("verify-static", [
+            uv, "run", "--frozen", "python", "-c",
+            (
+                "import json,sys; from pathlib import Path; "
+                "sys.path.insert(0, 'scripts'); "
+                "from verify_release import verify_release; "
+                f"report=verify_release(artifact_dir=Path({state['artifact_dir']!r}),"
+                f"bundle_dir=Path({state['bundle_dir']!r}),target={TARGET!r},"
+                f"version={VERSION!r},commit={EXPECTED!r},run_smoke=False); "
+                f"Path({str(EVIDENCE / 'verify-static.report.json')!r}).write_text("
+                "json.dumps(report,ensure_ascii=False,indent=2)+'\\n'); print(json.dumps(report))"
+            ),
+        ]),
+    ]
+    for name, command in steps:
+        code = run_step(name, command)
+        if code:
+            return code
+    print("Local packaging preflight finished; runtime and release gates remain open.", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,22 @@
+{
+  "scope": "local_packaging_preflight_not_final_release",
+  "source_commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+  "version": "0.1.1",
+  "target": "macos-arm64",
+  "command": [
+    "/Users/ronfee/.local/bin/uv",
+    "run",
+    "--frozen",
+    "python",
+    "-c",
+    "import json,sys; from pathlib import Path; sys.path.insert(0, 'scripts'); from verify_release import verify_release; report=verify_release(artifact_dir=Path('/private/tmp/tianshu-preflight-5agwdbc3/artifacts'),bundle_dir=Path('/private/tmp/tianshu-preflight-5agwdbc3/bundle'),target='macos-arm64',version='0.1.1',commit='4f6556b1b0dd90856305beacedae997d66149ba3',run_smoke=False); Path('/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent/.omc/artifacts/preview-preflight-2026-11-23/verify-static.report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\\n'); print(json.dumps(report))"
+  ],
+  "cwd": "/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent",
+  "started_at": "2026-11-23T00:48:49.286189+08:00",
+  "environment_policy": "allowlist_without_model_credentials_or_test_hooks",
+  "finished_at": "2026-11-23T00:48:50.806383+08:00",
+  "elapsed_seconds": 1.520288374973461,
+  "exit_code": 0,
+  "stdout_sha256": "23cf0e2565e85542aa1e0853324f34c1ae084c2f2c16844428a0216f35bb4263",
+  "stdout_bytes": 391
+}

@@ -1,0 +1,23 @@
+{
+  "scope": "local precursor retained outside Git; not published",
+  "assets": [
+    {
+      "name": "Tianshu-Agent-0.1.1-macos-arm64.app.tar.gz",
+      "size": 39624008,
+      "sha256": "bb7a77394e81320c63aec191b98cff7283fff936a051cb94f70d911fa2de2fdf",
+      "local_path": "/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent/.omc/artifacts/preview-preflight-2026-11-23/retained-artifacts/Tianshu-Agent-0.1.1-macos-arm64.app.tar.gz"
+    },
+    {
+      "name": "Tianshu-Agent-0.1.1-macos-arm64.sha256",
+      "size": 109,
+      "sha256": "68e4458c3aea0596de1d744deeefb536548511ff552a6f054b3bc133e642f458",
+      "local_path": "/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent/.omc/artifacts/preview-preflight-2026-11-23/retained-artifacts/Tianshu-Agent-0.1.1-macos-arm64.sha256"
+    },
+    {
+      "name": "release-manifest.json",
+      "size": 98124,
+      "sha256": "d2ad287e9319f4841135e049e69baa6bb8fbf20a41e6bd4ffac2d851cda75932",
+      "local_path": "/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent/.omc/artifacts/preview-preflight-2026-11-23/retained-artifacts/release-manifest.json"
+    }
+  ]
+}

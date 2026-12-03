@@ -1,0 +1,51 @@
+"""Safe checks on the archive. Does not invoke the installer or GUI."""
+
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import run_preflight as preflight
+
+evidence = Path(__file__).resolve().parent
+state = json.loads((evidence / "state.json").read_text())
+report = json.loads((evidence / "verify-static.report.json").read_text())
+staging = Path(state["staging_root"])
+archive = Path(state["artifact_dir"]) / report["artifact"]
+assert hashlib.sha256(archive.read_bytes()).hexdigest() == report["sha256"]
+extracted = staging / "extracted"
+extracted.mkdir(mode=0o700)
+steps = [("extract-verified-archive", ["/usr/bin/tar", "-xzf", str(archive), "-C", str(extracted)])]
+app = extracted / "Tianshu Agent.app"
+resources = app / "Contents/Resources"
+steps += [
+    ("native-codesign-extracted", [
+        "/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=4", str(app),
+    ]),
+    ("native-resource-verifier", [
+        str(app / "Contents/MacOS/tianshu-desktop"), "--verify-bundle", str(resources),
+    ]),
+]
+for name, command in steps:
+    code = preflight.run_step(name, command)
+    if code:
+        sys.exit(code)
+for mode in ("missing", "present"):
+    environment = dict(preflight.ENV)
+    environment["PYTHONPATH"] = str(resources / "app")
+    environment["PYTHONIOENCODING"] = "utf-8"
+    environment["PYTHONUTF8"] = "1"
+    if mode == "present":
+        environment["TIANSHU_API_KEY"] = "preview-inert-openai-" + __import__("os").urandom(16).hex()
+        environment["ANTHROPIC_API_KEY"] = "preview-inert-anthropic-" + __import__("os").urandom(16).hex()
+    code = preflight.run_step(
+        f"bundled-credentials-{mode}",
+        [str(resources / "python/bin/python3"), "-P", "-B",
+         str(evidence / "bundled_credentials_probe.py"), str(resources), mode,
+         str(evidence / f"bundled-credentials-{mode}.report.json")],
+        environment=environment,
+        policy="allowlist_with_generated_inert_keys_only_no_real_credentials_or_test_startup",
+    )
+    if code:
+        sys.exit(code)
+print("Native resource and packaged credential checks completed; runtime not launched.")
