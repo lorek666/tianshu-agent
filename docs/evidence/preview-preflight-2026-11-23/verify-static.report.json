@@ -1,0 +1,12 @@
+{
+  "target": "macos-arm64",
+  "version": "0.1.1",
+  "commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+  "artifact": "Tianshu-Agent-0.1.1-macos-arm64.app.tar.gz",
+  "sha256": "bb7a77394e81320c63aec191b98cff7283fff936a051cb94f70d911fa2de2fdf",
+  "size": 39624008,
+  "manifest_sha256": "d2ad287e9319f4841135e049e69baa6bb8fbf20a41e6bd4ffac2d851cda75932",
+  "runtime_smoke": {
+    "status": "not_run_by_caller"
+  }
+}

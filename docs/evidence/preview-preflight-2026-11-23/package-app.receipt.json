@@ -1,0 +1,27 @@
+{
+  "scope": "local_packaging_preflight_not_final_release",
+  "source_commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+  "version": "0.1.1",
+  "target": "macos-arm64",
+  "command": [
+    "/Users/ronfee/.local/bin/uv",
+    "run",
+    "--frozen",
+    "python",
+    "scripts/package_app.py",
+    "--target",
+    "macos-arm64",
+    "--bundle-dir",
+    "/private/tmp/tianshu-preflight-5agwdbc3/bundle",
+    "--out-dir",
+    "/private/tmp/tianshu-preflight-5agwdbc3/artifacts"
+  ],
+  "cwd": "/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent",
+  "started_at": "2026-11-23T00:47:28.797706+08:00",
+  "environment_policy": "allowlist_without_model_credentials_or_test_hooks",
+  "finished_at": "2026-11-23T00:48:49.285126+08:00",
+  "elapsed_seconds": 80.49124029197264,
+  "exit_code": 0,
+  "stdout_sha256": "881fc949114ab24a191cfa74e9bae6bdd7f9e667df4bd1f8e4b3775c0ad7d2bb",
+  "stdout_bytes": 9044
+}

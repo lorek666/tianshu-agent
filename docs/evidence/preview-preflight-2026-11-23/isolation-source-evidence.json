@@ -1,0 +1,128 @@
+{
+  "source_commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+  "basis": "source inspection; no production registry/lock access or runtime launch performed",
+  "references": [
+    {
+      "path": "src/tianshu/maintenance.py",
+      "sha256": "53fd57784283085bd0bc4880e67a17e80b32f41b41af59a145d6bc3b9c8de421",
+      "excerpts": [
+        {
+          "start": 114,
+          "end": 118,
+          "text": "def _lock_root() -> Path:\n    \"\"\"OS 用户级固定锁根；不能按数据库权限或进程环境切换锁身份。\"\"\"\n    if os.name != \"nt\":\n        return Path(\"/tmp\") / f\"tianshu-maintenance-{os.getuid()}\"\n    return _windows_lock_root()"
+        },
+        {
+          "start": 169,
+          "end": 170,
+          "text": "def _restore_gate_lock_path() -> Path:\n    return _lock_root() / \"restore-gate-v1.lock\""
+        },
+        {
+          "start": 294,
+          "end": 302,
+          "text": "def acquire_restore_gate(*, exclusive: bool = False) -> DatabaseAccess:\n    \"\"\"取得恢复全局 gate；供新资源取得顺序的最外层使用。\"\"\"\n\n    return _acquire_lock_file(\n        _restore_gate_lock_path(),\n        exclusive=exclusive,\n        display=\"restore gate\",\n        kind=\"gate\",\n    )"
+        }
+      ]
+    },
+    {
+      "path": "src/tianshu/restore_registry.py",
+      "sha256": "924e44679a1bead636a771331e5788c73379610a59e2fa77eb7e806ef31d979d",
+      "excerpts": [
+        {
+          "start": 284,
+          "end": 293,
+          "text": "def _posix_home() -> Path:\n    import pwd\n\n    try:\n        value = pwd.getpwuid(os.getuid()).pw_dir\n    except (KeyError, OSError) as exc:\n        raise RestoreRegistryCorrupt(f\"无法从真实账户取得Home：{exc}\") from exc\n    if not value:\n        raise RestoreRegistryCorrupt(\"真实账户Home为空\")\n    return Path(value)"
+        },
+        {
+          "start": 320,
+          "end": 321,
+          "text": "def _user_home() -> Path:\n    return _windows_home() if os.name == \"nt\" else _posix_home()"
+        },
+        {
+          "start": 486,
+          "end": 507,
+          "text": "class RestoreRegistry:\n    \"\"\"固定 Home 下的单 registry；生产入口不暴露可变路径参数。\"\"\"\n\n    def __init__(self) -> None:\n        self._initialize(_user_home())\n\n    @classmethod\n    def _for_home(cls, home: Path) -> RestoreRegistry:\n        value = cls.__new__(cls)\n        value._initialize(Path(home))\n        return value\n\n    def _initialize(self, home: Path) -> None:\n        _reject_link(home, \"home\")\n        try:\n            self.home = home.resolve(strict=True)\n        except (OSError, RuntimeError) as exc:\n            raise RestoreRegistryCorrupt(f\"registry Home不可解析：{home}\") from exc\n        self.dot_directory = self.home / \".tianshu\"\n        self.authority_directory = self.dot_directory / \"restore-registry-v1\"\n        self.path = self.authority_directory / \"registry.db\"\n"
+        },
+        {
+          "start": 546,
+          "end": 570,
+          "text": "        try:\n            self.dot_directory.lstat()\n        except FileNotFoundError:\n            return AbsentRegistryObservation(\n                False,\n                self.home,\n                self.authority_directory,\n                home_identity,\n            )\n        except OSError as exc:\n            raise RestoreRegistryCorrupt(f\"registry固定父目录不可读：{self.dot_directory}\") from exc\n        _reject_link(self.dot_directory, \"父目录\")\n        if not self.dot_directory.is_dir():\n            raise RestoreRegistryCorrupt(\"registry固定父路径不是目录\")\n        init_residue = tuple(self.dot_directory.glob(\".restore-registry-v1.init-*\"))\n        if init_residue:\n            raise RestoreRegistryCorrupt(\"registry存在未发布初始化现场\")\n        try:\n            self.authority_directory.lstat()\n        except FileNotFoundError:\n            return AbsentRegistryObservation(\n                False,\n                self.home,\n                self.authority_directory,\n                home_identity,"
+        }
+      ]
+    },
+    {
+      "path": "src/tianshu/restore_access.py",
+      "sha256": "20456fa9ddb47e3c935a59f20d546211453a94aee062c384282ee9c003bbe170",
+      "excerpts": [
+        {
+          "start": 70,
+          "end": 74,
+          "text": "def _default_registry() -> RestoreRegistry:\n    return RestoreRegistry()\n\n\n_registry_factory: Callable[[], RestoreRegistry] = _default_registry"
+        },
+        {
+          "start": 553,
+          "end": 565,
+          "text": "def ensure_path_not_held(\n    path: Path | str,\n    *,\n    registry: RestoreRegistry | None = None,\n) -> None:\n    \"\"\"独立材料/后台/维护入口的隔离守卫；不反向抢 restore_gate，遵守全局锁序。\"\"\"\n\n    if str(path) == \":memory:\":\n        return\n    target = _absolute_target(Path(path))\n    reg = _registry_factory() if registry is None else registry\n    observed = reg.observe()\n    existing_identity: EntityIdentityV1 | None = None"
+        },
+        {
+          "start": 730,
+          "end": 744,
+          "text": "            ),\n        )\n\n    target = _absolute_target(db_path)\n    registry = _registry_factory() if registry is None else registry\n    observed_registry = registry.observe()\n    existing_identity = None\n    if target.exists() or target.is_symlink():\n        existing_identity = observe_entity(target, \"file\")\n    if _active_scope_blocks(observed_registry, target, existing_identity):\n        raise RestoreScopeBusy(f\"数据库落入尚未终结的恢复范围：{target}\")\n\n    gate = acquire_restore_gate(exclusive=exclusive)\n    namespace = None\n    entity = None"
+        }
+      ]
+    },
+    {
+      "path": "src/tianshu/events.py",
+      "sha256": "174c5ca65e3009a3994d66871d6eb752d01d8d73192c4676ab4f0ee19634755f",
+      "excerpts": [
+        {
+          "start": 310,
+          "end": 326,
+          "text": "        sqlite3 默认禁止跨线程用同一个连接，因为并发读写连接内部状态会错乱。\n        心跳线程的场景是例外：这条连接**只**由心跳线程使用（主线程用自己的\n        那条），所以关掉这个检查是安全的。除此之外不要传它。\n        `data_root` 缺省为 DB 父目录；异根装配须在打开新主库前声明实际材料根。\n        \"\"\"\n        self._data_root = db_path.parent if data_root is None else Path(data_root)\n        if blob_dir is not None:\n            ensure_path_not_held(blob_dir)\n        access = acquire_restore_database_access(\n            db_path,\n            prewrite_guard=lambda: check_new_file_evidence(\n                db_path, legacy_data_root=self._data_root\n            ),\n        )\n        try:\n            self._open_database(db_path, blob_dir, cross_thread, access)\n        except BaseException:"
+        }
+      ]
+    },
+    {
+      "path": "src/tianshu/release_smoke.py",
+      "sha256": "7360d2aa7725058ab15d6d6a432b696d6879193cf535ea089aa429b5df517c60",
+      "excerpts": [
+        {
+          "start": 385,
+          "end": 390,
+          "text": "        commit=expected_commit,\n        target=expected_target,\n    )\n\n    app_dir = Path(__file__).resolve().parent.parent\n    environment = os.environ.copy()"
+        },
+        {
+          "start": 407,
+          "end": 430,
+          "text": "    with tempfile.TemporaryDirectory(prefix=\"tsrs-\", dir=temporary_parent) as temporary:\n        data_root = Path(temporary).resolve()\n        environment[\"TIANSHU_DATA_ROOT\"] = str(data_root)\n        with tempfile.TemporaryFile() as log:\n            try:\n                daemon_process = subprocess.Popen(\n                    [\n                        runtime_python,\n                        \"-P\",\n                        \"-m\",\n                        \"tianshu\",\n                        \"daemon\",\n                        \"--data-root\",\n                        str(data_root),\n                    ],\n                    cwd=app_dir,\n                    stdin=subprocess.DEVNULL,\n                    stdout=log,\n                    stderr=log,\n                    env=environment,\n                )\n                daemon_identity = _read_daemon_identity(daemon_process, data_root)\n\n                host_process = subprocess.Popen("
+        }
+      ]
+    },
+    {
+      "path": "scripts/install-macos.sh",
+      "sha256": "3045be246adcec31a8367cf26a43e22b7e07c9d7eb86c36d010b3b2527ede8af",
+      "excerpts": [
+        {
+          "start": 248,
+          "end": 261,
+          "text": "  \"$staged_app/Contents/Resources/python/bin/python3\" \\\n  -P \\\n  -m tianshu.release_smoke \\\n  --ui-dir \"$staged_app/Contents/Resources/ui/dist\" \\\n  --expected-version \"$release_version\" \\\n  --expected-commit \"$release_commit\" \\\n  --expected-target \"$release_target\" \\\n  --expected-python \"$python_version\"; then\n  echo \"新版本启动烟测失败；旧版本保持不变，无需恢复旧版本\" >&2\n  exit 1\nfi\n\n# The prepared app lives on the destination filesystem. Darwin's RENAME_SWAP\n# publishes it in one operation; the old app remains at staged_app, including"
+        }
+      ]
+    },
+    {
+      "path": "scripts/measure_slo.py",
+      "sha256": "98772d3b420709995ffe9e5b0603e761930565135a8e8badcceef0514ba5cb1b",
+      "excerpts": [
+        {
+          "start": 54,
+          "end": 57,
+          "text": "if str(SRC_DIR) not in sys.path:\n    sys.path.insert(0, str(SRC_DIR))\n\nfrom tianshu import authority, daemon, event_schema, host, ipc, maintenance  # noqa: E402"
+        },
+        {
+          "start": 338,
+          "end": 352,
+          "text": "    py_path = str(SRC_DIR)\n    if env.get(\"PYTHONPATH\"):\n        py_path = py_path + os.pathsep + env[\"PYTHONPATH\"]\n    env.update(\n        {\n            \"PYTHONPATH\": py_path,\n            \"PYTHONIOENCODING\": \"utf-8\",\n            \"TIANSHU_DATA_ROOT\": str(data_root),\n            \"TIANSHU_AUTHORITY_ROOT\": str(authority_root),\n            \"TIANSHU_TEST_LOCK_ROOT\": str(lock_root),\n            \"TIANSHU_SANDBOX_BACKEND\": \"local_fs\",\n            \"TIANSHU_NET_MIN_INTERVAL_S\": \"0\",\n            \"TIANSHU_CREDENTIAL_BACKEND\": \"env\",\n        }\n    )"
+        }
+      ]
+    }
+  ]
+}

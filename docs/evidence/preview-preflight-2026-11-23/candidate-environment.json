@@ -1,0 +1,22 @@
+{
+  "captured_at": "2026-11-23T00:51:57.976709+08:00",
+  "os": "ProductName:\t\tmacOS\nProductVersion:\t\t26.6.2\nBuildVersion:\t\t25G83\n",
+  "arch": "arm64",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "source_commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+  "source_tree": "7ebb1eb9070e3aad54a8948536c5f541f45475bc",
+  "retained_artifacts": "/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent/.omc/artifacts/preview-preflight-2026-11-23/retained-artifacts",
+  "scopes": {
+    "src": "3f6ca4651bc4900041f999a852967a089e6b672e",
+    "tests": "7fc15271150e033d9504d87b01953c6eab4ae3e7",
+    "desktop": "798f2b55088e9f92fa0272451472ae8bef139aa9",
+    "scripts": "485ace8f3b74c39f7e81e6e5b998905508adebe9",
+    "ui": "1086e6abe1994cfe124860f3a3a94d86a0bdbd90",
+    "schemas": "9f072fb975224075b2094a291322f5d9cdbb910e",
+    "release": "07d1c875f7809769b8149ed253ce58e657f40028",
+    ".github": "8b1297b1fdb16252b05116f72384e0432c100419",
+    "uv.lock": "5f9eb43688577f72f4a486955b08ec35ddb8e8f8",
+    "pyproject.toml": "860547fe9e02e2838ca50e2e600421471771ece7"
+  }
+}

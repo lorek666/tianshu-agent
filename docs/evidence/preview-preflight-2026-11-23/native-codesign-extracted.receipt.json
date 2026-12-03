@@ -1,0 +1,22 @@
+{
+  "scope": "local_packaging_preflight_not_final_release",
+  "source_commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+  "version": "0.1.1",
+  "target": "macos-arm64",
+  "command": [
+    "/usr/bin/codesign",
+    "--verify",
+    "--deep",
+    "--strict",
+    "--verbose=4",
+    "/private/tmp/tianshu-preflight-5agwdbc3/extracted/Tianshu Agent.app"
+  ],
+  "cwd": "/Users/ronfee/.codex/worktrees/recovery-handoff/天枢Agent",
+  "started_at": "2026-11-23T00:50:41.574248+08:00",
+  "environment_policy": "allowlist_without_model_credentials_or_test_hooks",
+  "finished_at": "2026-11-23T00:50:41.644135+08:00",
+  "elapsed_seconds": 0.06996483390685171,
+  "exit_code": 0,
+  "stdout_sha256": "d12980506aedbd24ec1af846060f57832c1aa744a7c9bf5c2abe71633afd2dfc",
+  "stdout_bytes": 189
+}

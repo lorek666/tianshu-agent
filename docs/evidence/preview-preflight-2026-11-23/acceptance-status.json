@@ -1,0 +1,43 @@
+{
+  "source_commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+  "source_version": "0.1.1",
+  "scope": "local preflight only; not final main or release approval",
+  "release_ready": false,
+  "remote_writes_performed": false,
+  "local_artifact": {
+    "target": "macos-arm64",
+    "version": "0.1.1",
+    "commit": "4f6556b1b0dd90856305beacedae997d66149ba3",
+    "artifact": "Tianshu-Agent-0.1.1-macos-arm64.app.tar.gz",
+    "sha256": "bb7a77394e81320c63aec191b98cff7283fff936a051cb94f70d911fa2de2fdf",
+    "size": 39624008,
+    "manifest_sha256": "d2ad287e9319f4841135e049e69baa6bb8fbf20a41e6bd4ffac2d851cda75932",
+    "runtime_smoke": {
+      "status": "not_run_by_caller"
+    }
+  },
+  "checks": {
+    "archive_build": "pass_local_precursor",
+    "archive_checksum_and_closed_contents": "pass_local_precursor",
+    "native_codesign_before_and_after_archive": "pass_local_precursor",
+    "native_resource_verifier": "pass_local_precursor_not_gui",
+    "env_credentials_present_and_missing": "pass_packaged_modules_only",
+    "protected_main_integration": "not_run_user_paused_push",
+    "required_ci_for_candidate": "not_run",
+    "same_main_sha_push_ci": "not_run",
+    "final_main_release_archive": "not_generated",
+    "runtime_smoke": "not_run_global_lock_and_registry_isolation_unresolved",
+    "first_install": "not_run_installer_invokes_runtime_smoke",
+    "gui_native_start": "not_run",
+    "core_tasks": "not_run",
+    "cancel_restart_reconnect_orphan_checks": "not_run",
+    "crash_recovery": "not_run",
+    "upgrade_rollback_uninstall_preserves_data": "not_run",
+    "backup_restore": "not_run",
+    "candidate_slo_and_resource_trends": "not_run_source_harness_not_final_app"
+  },
+  "version_constraint": "0.1.1 has an existing draft release in the prior read-only snapshot; this local precursor must not replace it",
+  "credential_scope": "only generated inert values; no real model key or billable request; no config persistence acceptance",
+  "isolation_constraint": "production lock root is bound to OS UID; registry Home is from OS identity; --data-root does not isolate either; no HOME spoofing or startup/module replacements",
+  "slo_thresholds_sha256": "2afffd4829730b3a5ecff2c6cc49a6419a12c2786430d2f16403eea4447a70a6"
+}

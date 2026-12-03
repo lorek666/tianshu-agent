@@ -50,6 +50,7 @@
   runner smoke 通过，用户设备未验，未使用认证发布者签名。草稿不覆盖后续主干。
   新归档的资源封套验证通过、Gatekeeper 评估拒绝；历史记录见[封套修复](changelog/2026-11-20-outer-bundle-seal.md)。
   `c5fcff0` 的历史 CI 取消及后续主干结果见[发行对账](changelog/2026-11-24-release-status-reconciliation.md)。
+  另有 `4f6556b` 的 [2026-11-23 本地 App 预验](changelog/2026-11-23-preview-preflight.md)，其中的归档校验和凭据探针仅绑定该旧候选。
 
 - **里程碑与主干进展**：
   - **M0–M5 内核与三进程桌面闭环**、**G0 可信评测**、**G1 通用执行基础**、**G2 网络 / MCP / 记忆（L1–L3 + 面板 + 外部 embedding gate + L2 冲突裁决）/ 子代理（含 W10 写声明与子任务面板）**、**W1 历史 macOS Keychain（当前已迁移至环境变量凭据）**、**W2 网络连接重试与速率限制**、**W3 `state` 8MiB 响应预算**、**W5 最小定时调度器**、**低磁盘准入**、**恢复 B 的 T0 契约与 T1 平台身份锁底座**、**R0–R3 桌面发行构建与校验链（`desktop/` + `scripts/*release*` + `.github/workflows/release.yml`）** 均已合入 `main`。
